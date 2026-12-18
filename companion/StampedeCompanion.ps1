@@ -78,14 +78,17 @@ function Enable-Sharing([bool]$makePrivate, [System.Collections.Generic.List[str
             }
         }
     }
-    foreach ($group in '@FirewallAPI.dll,-28502', '@FirewallAPI.dll,-32752') {   # File and Printer Sharing; Network Discovery
+    # File and Printer Sharing; Network Discovery: only for Private (home) networks, never Public ones
+    foreach ($group in '@FirewallAPI.dll,-28502', '@FirewallAPI.dll,-32752') {
         try {
-            Enable-NetFirewallRule -Group $group -ErrorAction Stop
+            Get-NetFirewallRule -Group $group -ErrorAction Stop |
+                Where-Object { $_.Profile.ToString() -match 'Private' -and $_.Profile.ToString() -notmatch 'Public|Any' } |
+                Enable-NetFirewallRule
         } catch { }
     }
     try { Set-Service -Name fdPHost -StartupType Automatic; Start-Service fdPHost } catch { }
     try { Set-Service -Name FDResPub -StartupType Automatic; Start-Service FDResPub } catch { }
-    $log.Add('Turned on File and Printer Sharing and Network Discovery in Windows Firewall.')
+    $log.Add('Turned on File and Printer Sharing and Network Discovery in Windows Firewall, for Private (home) networks only.')
 }
 
 function Share-Folder([string]$path, [System.Collections.Generic.List[string]]$log) {
