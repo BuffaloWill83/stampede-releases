@@ -1,0 +1,15 @@
+Stampede Companion (Buffalo Studios)
+
+Run this on the computer that runs Plex, so Stampede on your other PC can send renamed files
+straight into the right show and season folders.
+
+1. Unzip this folder on the Plex computer.
+2. Double-click "Stampede Companion.cmd" and click Yes when Windows asks.
+3. The window lists your Plex library folders (it asks Plex for them). Untick any you don't want
+   shared, then click "Share these folders".
+4. On your other PC, open the address it shows (like \\PLEXPC) once in File Explorer, sign in with
+   the Plex computer's account if asked, and tick Remember my credentials.
+5. In Stampede: Transfer > Find them automatically.
+
+It shares only those folders on your home network, sets the network to Private and turns on Windows
+file sharing. No files are moved or changed. "Stop sharing (undo)" removes the shares it made.
