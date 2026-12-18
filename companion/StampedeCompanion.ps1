@@ -1,14 +1,25 @@
 # Stampede Companion (Buffalo Studios)
-# Run this once on the computer that runs Plex. It reads Plex's own library folders, shares them on your home
-# network so Stampede on your other PC can send renamed files into them, and turns on Windows' network sharing.
-# Run "Stampede Companion.cmd" (it asks Windows for permission, which sharing folders needs).
+# Run this once on the computer that runs Plex, with "Stampede Companion.cmd" (it asks Windows for permission,
+# which sharing folders needs). It lets Stampede on your other PC send renamed files straight into the right
+# show and season folders.
+#
+# Two ways to share:
+#  - Only while Stampede is sending files (recommended): a small helper starts with Windows and keeps your
+#    folders unshared. Stampede, paired with the code shown here, asks it to share them for a transfer; when
+#    it's done (or after 30 minutes with nothing sent) the shares are removed and the firewall is set back.
+#  - Always shared: the folders stay shared until you press Remove.
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $ErrorActionPreference = 'Stop'
-$Tag = 'Shared by Stampede Companion'
+$Home_ = Join-Path $env:ProgramData 'StampedeCompanion'
+$TaskName = 'Stampede Companion'
+$Port = 32470
+$TagAlways = 'Shared by Stampede Companion'
+$TagOpen = 'Opened by Stampede Companion'
+$Groups = @('@FirewallAPI.dll,-28502', '@FirewallAPI.dll,-32752')   # File and Printer Sharing; Network Discovery
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -27,16 +38,11 @@ function Get-PlexToken {
 }
 
 function Get-PlexFolders {
-    # [{Path; Library; Kind}] from the Plex server running on this PC. Empty when Plex can't be asked.
     $out = @()
     $token = Get-PlexToken
     $url = 'http://127.0.0.1:32400/library/sections'
     if ($token) { $url += "?X-Plex-Token=$token" }
-    try {
-        [xml]$xml = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10).Content
-    } catch {
-        return $out
-    }
+    try { [xml]$xml = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10).Content } catch { return $out }
     foreach ($d in $xml.MediaContainer.Directory) {
         $kind = switch ($d.type) { 'show' { 'TV' } 'movie' { 'Movies' } 'artist' { 'Music' } default { $d.type } }
         foreach ($loc in $d.Location) {
@@ -46,71 +52,122 @@ function Get-PlexFolders {
     return $out | Sort-Object Path -Unique
 }
 
-function Get-ShareName([string]$path) {
-    # N:\TV -> N-TV ; D:\ -> D-Drive ; keeps names short and safe for the network
+function Share-Name([string]$path) {
     $p = $path.TrimEnd('\')
     $name = ($p -replace '^([A-Za-z]):\\?', '$1-') -replace '[\\/:*?"<>|\s]+', '-'
     if ($name -match '^[A-Za-z]-$') { $name = $name + 'Drive' }
-    $name = $name.Trim('-')
-    if ($name.Length -gt 70) { $name = $name.Substring(0, 70) }
-    return $name
+    return $name.Trim('-')
 }
 
 function Find-ExistingShare([string]$path) {
-    # A share that already covers this folder (the folder itself, or its whole drive)
     $p = $path.TrimEnd('\')
     foreach ($s in Get-SmbShare -ErrorAction SilentlyContinue) {
-        if ($s.Special) { continue }
+        if ($s.Special -or $s.Description -eq $TagOpen) { continue }
         $sp = ($s.Path + '').TrimEnd('\')
-        if (-not $sp) { continue }
-        if ($p -ieq $sp -or $p.StartsWith($sp + '\', [StringComparison]::OrdinalIgnoreCase)) { return $s }
+        if ($sp -and ($p -ieq $sp -or $p.StartsWith($sp + '\', [StringComparison]::OrdinalIgnoreCase))) { return $s }
     }
     return $null
 }
 
-# ---------------------------------------------------------------- the steps
-function Enable-Sharing([bool]$makePrivate, [System.Collections.Generic.List[string]]$log) {
-    if ($makePrivate) {
-        foreach ($c in Get-NetConnectionProfile) {
-            if ($c.NetworkCategory -eq 'Public') {
-                Set-NetConnectionProfile -InterfaceIndex $c.InterfaceIndex -NetworkCategory Private
-                $log.Add("Set the network '$($c.Name)' to Private (home).")
-            }
+function New-Code {
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    $bytes = New-Object byte[] 8
+    $rng.GetBytes($bytes)
+    $c = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+    return $c.Substring(0, 4) + '-' + $c.Substring(4, 4)
+}
+
+function Set-Private([System.Collections.Generic.List[string]]$log) {
+    foreach ($c in Get-NetConnectionProfile) {
+        if ($c.NetworkCategory -eq 'Public') {
+            Set-NetConnectionProfile -InterfaceIndex $c.InterfaceIndex -NetworkCategory Private
+            $log.Add("Set the network '$($c.Name)' to Private (home).")
         }
     }
-    # File and Printer Sharing; Network Discovery: only for Private (home) networks, never Public ones
-    foreach ($group in '@FirewallAPI.dll,-28502', '@FirewallAPI.dll,-32752') {
+}
+
+function Open-Firewall-Private {
+    foreach ($g in $Groups) {
         try {
-            Get-NetFirewallRule -Group $group -ErrorAction Stop |
+            Get-NetFirewallRule -Group $g -ErrorAction Stop |
                 Where-Object { $_.Profile.ToString() -match 'Private' -and $_.Profile.ToString() -notmatch 'Public|Any' } |
                 Enable-NetFirewallRule
         } catch { }
     }
-    try { Set-Service -Name fdPHost -StartupType Automatic; Start-Service fdPHost } catch { }
-    try { Set-Service -Name FDResPub -StartupType Automatic; Start-Service FDResPub } catch { }
-    $log.Add('Turned on File and Printer Sharing and Network Discovery in Windows Firewall, for Private (home) networks only.')
 }
 
-function Share-Folder([string]$path, [System.Collections.Generic.List[string]]$log) {
-    if (-not (Test-Path -LiteralPath $path)) { $log.Add("Skipped $path : it isn't on this PC."); return }
-    $have = Find-ExistingShare $path
-    if ($have) {
-        $log.Add("$path is already shared as \\$env:COMPUTERNAME\$($have.Name), so it was left as it is.")
-    } else {
-        $name = Get-ShareName $path
-        $n = 2
-        while (Get-SmbShare -Name $name -ErrorAction SilentlyContinue) { $name = (Get-ShareName $path) + "-$n"; $n++ }
-        New-SmbShare -Name $name -Path $path -ChangeAccess 'Everyone' -Description $Tag | Out-Null
-        $log.Add("Shared $path as \\$env:COMPUTERNAME\$name")
-    }
-    # Windows also checks the folder's own permissions: let signed-in users add and change files in it
-    & icacls.exe "$path" /grant '*S-1-5-11:(OI)(CI)M' /C /Q | Out-Null      # inherited by what's inside
+# ---------------------------------------------------------------- setting up / removing
+function Install-OnDemand([string[]]$folders, [System.Collections.Generic.List[string]]$log) {
+    Remove-Always $log | Out-Null                                  # switching from "always": unshare those first
+    New-Item -ItemType Directory -Force -Path $Home_ | Out-Null
+    # only administrators and Windows itself can read the settings (they hold the pairing code)
+    & icacls.exe "$Home_" /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /Q | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CompanionAgent.ps1') -Destination (Join-Path $Home_ 'CompanionAgent.ps1') -Force
+    $cfgFile = Join-Path $Home_ 'config.json'
+    $code = $null
+    if (Test-Path -LiteralPath $cfgFile) { try { $code = (Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json).code } catch { } }
+    if (-not $code) { $code = New-Code }
+    @{ folders = $folders; code = $code; port = $Port; idle_minutes = 30 } | ConvertTo-Json | Set-Content -LiteralPath $cfgFile
+    # the helper's own door: this one port, home networks only
+    Get-NetFirewallRule -DisplayName $TaskName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    New-NetFirewallRule -DisplayName $TaskName -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Private `
+        -Action Allow -Description 'Lets Stampede on your other PC ask for the library folders to be shared' | Out-Null
+    # start with Windows, quietly, and come back if it ever stops
+    $agent = Join-Path $Home_ 'CompanionAgent.ps1'
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$agent`""
+    $trg = New-ScheduledTaskTrigger -AtStartup
+    $set = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries
+    $who = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $TaskName -Action $act -Trigger $trg -Settings $set -Principal $who `
+        -Description 'Stampede Companion (Buffalo Studios): shares your Plex library folders only while Stampede sends files' | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
+    $log.Add("Installed the helper. Your folders are NOT shared now; they open only while Stampede sends files.")
+    return $code
 }
 
-function Remove-StampedeShares([System.Collections.Generic.List[string]]$log) {
-    foreach ($s in Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Description -eq $Tag }) {
+function Remove-Always([System.Collections.Generic.List[string]]$log) {
+    $n = 0
+    foreach ($s in Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Description -eq $TagAlways -or $_.Description -eq 'Shared by Stampede setup' }) {
         Remove-SmbShare -Name $s.Name -Force
-        $log.Add("Stopped sharing $($s.Path) (\\$env:COMPUTERNAME\$($s.Name)). Your files were not touched.")
+        $log.Add("Stopped sharing $($s.Path).")
+        $n++
+    }
+    return $n
+}
+
+function Remove-OnDemand([System.Collections.Generic.List[string]]$log) {
+    $had = $false
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        $had = $true
+    }
+    Get-NetFirewallRule -DisplayName $TaskName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $state = Join-Path $Home_ 'open-state.json'
+    if (Test-Path -LiteralPath $state) {                           # it was mid-transfer: set things back
+        $st = Get-Content -LiteralPath $state -Raw | ConvertFrom-Json
+        foreach ($r in $st.rules) { try { Set-NetFirewallRule -Name $r.Name -Enabled $r.Enabled } catch { } }
+    }
+    Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Description -eq $TagOpen } |
+        ForEach-Object { Remove-SmbShare -Name $_.Name -Force }
+    if (Test-Path -LiteralPath $Home_) { Remove-Item -LiteralPath $Home_ -Recurse -Force; $had = $true }
+    if ($had) { $log.Add('Removed the helper. Nothing of Stampede Companion is left running.') }
+}
+
+function Share-Always([string[]]$folders, [System.Collections.Generic.List[string]]$log) {
+    Remove-OnDemand $log
+    Open-Firewall-Private
+    foreach ($path in $folders) {
+        if (-not (Test-Path -LiteralPath $path)) { $log.Add("Skipped $path : it isn't on this PC."); continue }
+        $have = Find-ExistingShare $path
+        if ($have) { $log.Add("$path is already shared as \\$env:COMPUTERNAME\$($have.Name), so it was left as it is."); continue }
+        $name = Share-Name $path
+        $n = 2
+        while (Get-SmbShare -Name $name -ErrorAction SilentlyContinue) { $name = (Share-Name $path) + "-$n"; $n++ }
+        New-SmbShare -Name $name -Path $path -ChangeAccess 'Everyone' -Description $TagAlways | Out-Null
+        $log.Add("Shared $path as \\$env:COMPUTERNAME\$name")
     }
 }
 
@@ -123,30 +180,29 @@ $panel = [Drawing.Color]::FromArgb(40, 32, 33)
 
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Stampede Companion - Buffalo Studios'
-$form.Size = New-Object Drawing.Size(760, 640)
+$form.Size = New-Object Drawing.Size(780, 720)
 $form.StartPosition = 'CenterScreen'
 $form.BackColor = $bg
 $form.ForeColor = $ink
 $form.Font = New-Object Drawing.Font('Segoe UI', 10)
 
-$title = New-Object Windows.Forms.Label
-$title.Text = 'Let Stampede send files to this Plex computer'
-$title.Font = New-Object Drawing.Font('Segoe UI Semibold', 15)
-$title.ForeColor = $ink
-$title.AutoSize = $true
-$title.Location = New-Object Drawing.Point(20, 16)
-$form.Controls.Add($title)
+function Add-Label([string]$text, [int]$x, [int]$y, [int]$w, [int]$h, $color, $font) {
+    $l = New-Object Windows.Forms.Label
+    $l.Text = $text
+    $l.ForeColor = $color
+    $l.Location = New-Object Drawing.Point($x, $y)
+    $l.Size = New-Object Drawing.Size($w, $h)
+    if ($font) { $l.Font = $font }
+    $form.Controls.Add($l)
+    return $l
+}
 
-$sub = New-Object Windows.Forms.Label
-$sub.Text = "These are the folders your Plex libraries use. Sharing them on your home network lets Stampede on your other PC put renamed files straight into the right show and season folder. Nothing else on this PC is shared, and no files are moved or changed."
-$sub.ForeColor = $muted
-$sub.Location = New-Object Drawing.Point(22, 52)
-$sub.Size = New-Object Drawing.Size(700, 60)
-$form.Controls.Add($sub)
+[void](Add-Label 'Let Stampede send files to this Plex computer' 20 14 720 32 $ink (New-Object Drawing.Font('Segoe UI Semibold', 15)))
+[void](Add-Label "Your Plex library folders are below. Stampede on your other PC can put renamed files straight into the right show and season folder. No files are moved or changed here." 22 50 720 44 $muted $null)
 
 $list = New-Object Windows.Forms.CheckedListBox
-$list.Location = New-Object Drawing.Point(22, 116)
-$list.Size = New-Object Drawing.Size(700, 230)
+$list.Location = New-Object Drawing.Point(22, 98)
+$list.Size = New-Object Drawing.Size(720, 190)
 $list.BackColor = $panel
 $list.ForeColor = $ink
 $list.BorderStyle = 'None'
@@ -155,19 +211,30 @@ $form.Controls.Add($list)
 
 $add = New-Object Windows.Forms.Button
 $add.Text = 'Add another folder...'
-$add.Location = New-Object Drawing.Point(22, 352)
-$add.Size = New-Object Drawing.Size(180, 32)
+$add.Location = New-Object Drawing.Point(22, 294)
+$add.Size = New-Object Drawing.Size(180, 30)
 $add.FlatStyle = 'Flat'
-$add.ForeColor = $ink
 $form.Controls.Add($add)
 
+$onDemand = New-Object Windows.Forms.RadioButton
+$onDemand.Text = 'Only while Stampede is sending files (recommended): shared for the transfer, then set back'
+$onDemand.Checked = $true
+$onDemand.Location = New-Object Drawing.Point(24, 334)
+$onDemand.Size = New-Object Drawing.Size(720, 24)
+$form.Controls.Add($onDemand)
+$always = New-Object Windows.Forms.RadioButton
+$always.Text = 'Always shared, until I press Remove'
+$always.Location = New-Object Drawing.Point(24, 360)
+$always.Size = New-Object Drawing.Size(720, 24)
+$form.Controls.Add($always)
 $private = New-Object Windows.Forms.CheckBox
-$private.Text = 'Set this network to Private (home), so other PCs can see shared folders'
+$private.Text = 'Set this network to Private (home), so your other PC can reach it'
 $private.Checked = $true
-$private.ForeColor = $ink
-$private.Location = New-Object Drawing.Point(24, 392)
-$private.Size = New-Object Drawing.Size(700, 26)
+$private.Location = New-Object Drawing.Point(24, 390)
+$private.Size = New-Object Drawing.Size(720, 24)
 $form.Controls.Add($private)
+
+$codeLabel = Add-Label '' 22 420 720 40 $orange (New-Object Drawing.Font('Segoe UI Semibold', 16))
 
 $out = New-Object Windows.Forms.TextBox
 $out.Multiline = $true
@@ -176,13 +243,13 @@ $out.ScrollBars = 'Vertical'
 $out.BackColor = $panel
 $out.ForeColor = $ink
 $out.BorderStyle = 'None'
-$out.Location = New-Object Drawing.Point(22, 424)
-$out.Size = New-Object Drawing.Size(700, 110)
+$out.Location = New-Object Drawing.Point(22, 464)
+$out.Size = New-Object Drawing.Size(720, 140)
 $form.Controls.Add($out)
 
 $go = New-Object Windows.Forms.Button
-$go.Text = 'Share these folders'
-$go.Location = New-Object Drawing.Point(542, 548)
+$go.Text = 'Set up'
+$go.Location = New-Object Drawing.Point(562, 620)
 $go.Size = New-Object Drawing.Size(180, 38)
 $go.FlatStyle = 'Flat'
 $go.BackColor = $orange
@@ -191,35 +258,43 @@ $go.Font = New-Object Drawing.Font('Segoe UI Semibold', 10)
 $form.Controls.Add($go)
 
 $undo = New-Object Windows.Forms.Button
-$undo.Text = 'Stop sharing (undo)'
-$undo.Location = New-Object Drawing.Point(22, 548)
-$undo.Size = New-Object Drawing.Size(180, 38)
+$undo.Text = 'Remove Stampede Companion'
+$undo.Location = New-Object Drawing.Point(22, 620)
+$undo.Size = New-Object Drawing.Size(220, 38)
 $undo.FlatStyle = 'Flat'
-$undo.ForeColor = $ink
 $form.Controls.Add($undo)
 
 function Say([string]$text) { $out.AppendText($text + "`r`n") }
+function Show-Code([string]$code) {
+    $codeLabel.Text = "Pairing code:  $code     (type it into Stampede once: Transfer > Pair)"
+}
 
-# fill the list from Plex
+# what's here already
 $folders = @(Get-PlexFolders)
+$saved = $null
+try { $saved = Get-Content -LiteralPath (Join-Path $Home_ 'config.json') -Raw | ConvertFrom-Json } catch { }
 if ($folders.Count -eq 0) {
     Say "Couldn't ask Plex for its library folders (is Plex running on this PC?). Use 'Add another folder...' to add your TV and Movies folders."
 } else {
     foreach ($f in $folders) {
-        $where = if (Find-ExistingShare $f.Path) { '   (already shared)' } else { '' }
-        [void]$list.Items.Add("$($f.Path)   -   $($f.Kind): $($f.Library)$where", $true)
+        $on = (-not $saved) -or ($saved.folders -contains $f.Path)
+        [void]$list.Items.Add("$($f.Path)   -   $($f.Kind): $($f.Library)", $on)
     }
-    Say "Found $($folders.Count) library folders in Plex. Untick any you don't want shared."
+    Say "Found $($folders.Count) library folders in Plex. Untick any you don't want Stampede to use."
+}
+if ($saved) {
+    Show-Code $saved.code
+    Say 'Stampede Companion is already set up here. Change the folders and press Set up to update it.'
 }
 if (-not (Test-Admin)) {
-    Say 'This window needs to be opened with "Stampede Companion.cmd" (it asks Windows for permission). Sharing folders needs it.'
+    Say 'Open this with "Stampede Companion.cmd" (it asks Windows for permission). Sharing folders needs it.'
     $go.Enabled = $false
     $undo.Enabled = $false
 }
 
 $add.Add_Click({
     $dlg = New-Object Windows.Forms.FolderBrowserDialog
-    $dlg.Description = 'A library folder to share (for example N:\TV)'
+    $dlg.Description = 'A library folder Stampede may use (for example N:\TV)'
     if ($dlg.ShowDialog() -eq 'OK') { [void]$list.Items.Add("$($dlg.SelectedPath)   -   added by you", $true) }
 })
 
@@ -228,16 +303,18 @@ $go.Add_Click({
     $form.Cursor = 'WaitCursor'
     $log = New-Object 'System.Collections.Generic.List[string]'
     try {
-        Enable-Sharing $private.Checked $log
-        foreach ($item in $list.CheckedItems) {
-            $path = ($item -split '   -   ')[0].Trim()
-            try { Share-Folder $path $log } catch { $log.Add("Couldn't share $path : $($_.Exception.Message)") }
+        $chosen = @($list.CheckedItems | ForEach-Object { ($_ -split '   -   ')[0].Trim() })
+        if ($private.Checked) { Set-Private $log }
+        if ($onDemand.Checked) {
+            $code = Install-OnDemand $chosen $log
+            Show-Code $code
+            $log.Add("In Stampede on your other PC: Transfer > Pair, and type $code")
+            $log.Add('The first time a transfer starts, Windows may ask you to sign in to this PC: use this PC''s account and tick Remember my credentials.')
+        } else {
+            Share-Always $chosen $log
+            $codeLabel.Text = ''
+            $log.Add("Done. In Stampede: Transfer > Find them automatically.")
         }
-        $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $log.Add('')
-        $log.Add("Done. On your other PC: open File Explorer and go to \\$env:COMPUTERNAME (or this PC's IP address).")
-        $log.Add("If it asks you to sign in, use this PC's account ($who) and its password, and tick Remember my credentials.")
-        $log.Add('Then in Stampede: Transfer > Find them automatically.')
     } catch {
         $log.Add("Something went wrong: $($_.Exception.Message)")
     }
@@ -248,8 +325,10 @@ $go.Add_Click({
 
 $undo.Add_Click({
     $log = New-Object 'System.Collections.Generic.List[string]'
-    Remove-StampedeShares $log
-    if ($log.Count -eq 0) { $log.Add('Nothing to undo: Stampede Companion has not shared any folders.') }
+    Remove-OnDemand $log
+    [void](Remove-Always $log)
+    $codeLabel.Text = ''
+    if ($log.Count -eq 0) { $log.Add('Nothing to remove: Stampede Companion is not set up on this PC.') }
     foreach ($l in $log) { Say $l }
 })
 

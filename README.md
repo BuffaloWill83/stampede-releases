@@ -12,13 +12,13 @@ Installed copies check this page for updates on their own and install them when 
 
 ## Stampede Companion (for the Plex computer)
 
-If Plex runs on a different computer, Stampede needs that computer's library folders shared on your home network so **Transfer** can put renamed files straight into the right show and season folder.
+If Plex runs on a different computer, Stampede Companion lets **Transfer** put renamed files straight into the right show and season folder on it, and shares the Plex computer's library folders **only while you're sending files**.
 
 **[Download Stampede Companion](https://github.com/BuffaloWill83/stampede-releases/raw/main/Stampede-Companion.zip)**, then on the Plex computer:
 
 1. Unzip it and double-click **Stampede Companion.cmd**. Click **Yes** when Windows asks.
-2. It lists your Plex library folders. Untick any you don't want shared, then click **Share these folders**.
-3. On your other PC, open the address it shows (like `\\PLEXPC`) once in File Explorer and sign in with the Plex computer's account if asked.
-4. In Stampede: **Transfer › Find them automatically**.
+2. It lists your Plex library folders. Untick any you don't want Stampede to use.
+3. Keep **Only while Stampede is sending files** (recommended), press **Set up**, and note the pairing code.
+4. In Stampede on your other PC: **Transfer › Pair Companion…**, type the code, then **Find them automatically**.
 
-It shares only those folders, sets the network to Private and turns on Windows file sharing. No files are moved or changed, and **Stop sharing (undo)** removes the shares it made.
+While you're on Transfer (and while files are sending) the folders are shared on your home network. Leave Transfer, or send nothing for 30 minutes, and they're unshared and the Plex computer's firewall is set back exactly as it was. Nothing is reachable from the internet, Windows still asks for the Plex computer's password, and no files are moved or changed. **Remove Stampede Companion** takes it all away.
