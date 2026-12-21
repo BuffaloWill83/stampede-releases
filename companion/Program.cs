@@ -1,4 +1,4 @@
-// Stampede Companion 3 (Buffalo Studios): the window, the installer and the service wrapper, all in one file.
+// Stampede Companion 3 (Buffalo Studios): the installer and the service wrapper. The window is in Window.cs.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Stampede Companion")]
 [assembly: AssemblyProduct("Stampede Companion")]
 [assembly: AssemblyCompany("Buffalo Studios")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace StampedeCompanion
 {
@@ -145,6 +145,8 @@ foreach ($x in $i) { Get-NetConnectionProfile -InterfaceIndex $x | Where-Object 
             cfg.Save(ConfigFile);
 
             string me = Assembly.GetExecutingAssembly().Location;
+            foreach (var other in Process.GetProcessesByName(Title))           // an older window left open would block the update
+                try { if (other.Id != Process.GetCurrentProcess().Id && string.Equals(other.MainModule.FileName, Exe, StringComparison.OrdinalIgnoreCase)) { other.Kill(); other.WaitForExit(5000); } } catch { }
             Directory.CreateDirectory(App);
             if (!string.Equals(me, Exe, StringComparison.OrdinalIgnoreCase))
                 for (int i = 0; ; i++)
@@ -212,139 +214,6 @@ foreach ($x in $i) { Get-NetConnectionProfile -InterfaceIndex $x | Where-Object 
             if (string.Equals(Assembly.GetExecutingAssembly().Location, Exe, StringComparison.OrdinalIgnoreCase))
                 Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"" + App + "\"") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() });
             else try { Directory.Delete(App, true); } catch { }
-        }
-    }
-
-    class Window : Form
-    {
-        static readonly Color Orange = Color.FromArgb(242, 107, 29), Ink = Color.FromArgb(245, 239, 230), Muted = Color.FromArgb(178, 168, 157),
-            Back = Color.FromArgb(26, 20, 22), Panel_ = Color.FromArgb(40, 32, 33), Good = Color.FromArgb(143, 224, 176);
-        readonly Label status, detail, code;
-        readonly CheckedListBox list;
-        readonly Button go, remove, add;
-        readonly List<Folder> folders = new List<Folder>();
-
-        Label Text_(string s, float size, Color c, int gap)
-        {
-            var l = new Label { Text = s, AutoSize = true, MaximumSize = new Size(640, 0), ForeColor = c, Font = new Font("Segoe UI", size), Margin = new Padding(0, 0, 0, gap) };
-            return l;
-        }
-
-        Button Btn(string s, bool main)
-        {
-            var b = new Button { Text = s, AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(12, 5, 12, 5), Margin = new Padding(0, 0, 10, 0), UseVisualStyleBackColor = false, BackColor = main ? Orange : Panel_, ForeColor = main ? Color.FromArgb(42, 18, 5) : Ink };
-            if (main) b.Font = new Font("Segoe UI Semibold", 11);
-            return b;
-        }
-
-        public Window()
-        {
-            Text = "Stampede Companion"; BackColor = Back; ForeColor = Ink; Font = new Font("Segoe UI", 10);
-            AutoScaleMode = AutoScaleMode.Dpi; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(690, 560);
-            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
-            try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
-            var lay = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(22, 16, 22, 14) };
-            lay.Controls.Add(Text_("Stampede Companion", 18, Ink, 2));
-            lay.Controls.Add(Text_("Lets Stampede on your other PC put renamed files straight into your Plex folders. No folder is shared, and there's no code to type.", 10, Muted, 12));
-            status = Text_("Checking...", 13, Ink, 2);
-            detail = Text_("", 10, Muted, 12);
-            lay.Controls.Add(status); lay.Controls.Add(detail);
-            lay.Controls.Add(Text_("Folders Stampede may put files in", 10, Ink, 4));
-            list = new CheckedListBox { Width = 640, Height = 190, BackColor = Panel_, ForeColor = Ink, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false, Margin = new Padding(0, 0, 0, 8) };
-            lay.Controls.Add(list);
-            add = Btn("Add another folder...", false);
-            add.Margin = new Padding(0, 0, 0, 14);
-            lay.Controls.Add(add);
-            var row = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 0, 0, 10) };
-            go = Btn("Set up", true); remove = Btn("Remove Companion", false);
-            row.Controls.Add(go); row.Controls.Add(remove);
-            lay.Controls.Add(row);
-            code = Text_("", 9, Muted, 0);
-            lay.Controls.Add(code);
-            Controls.Add(lay);
-            add.Click += (s, e) => AddFolder();
-            go.Click += (s, e) => Work("Setting up...", say => Setup.Install(Chosen(), say), done => State("Done. You can close this window and leave this computer."));
-            remove.Click += (s, e) =>
-            {
-                if (MessageBox.Show(this, "Take Stampede Companion off this computer? Your files stay where they are.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                Work("Removing...", say => { Setup.Remove(); return ""; }, done => { State(null); detail.Text = "Removed. Nothing is left running."; });
-            };
-            Shown += (s, e) => Work("Asking Plex for its folders...", say => { Fill(); return ""; }, done => { ShowFolders(); State(null); });
-        }
-
-        string plexProblem = "";
-        Config saved;
-
-        void Fill()
-        {
-            folders.Clear();
-            try { saved = File.Exists(Setup.ConfigFile) ? Config.Load(Setup.ConfigFile) : null; } catch { saved = null; }
-            try { folders.AddRange(Setup.PlexFolders().Where(f => f.kind != "other")); } catch (Exception e) { plexProblem = e.Message; }
-            if (saved != null)
-                foreach (var f in saved.folders)
-                    if (!folders.Any(x => string.Equals(x.path, f.path, StringComparison.OrdinalIgnoreCase))) folders.Add(f);
-        }
-
-        static string Kind(string k) { return k == "tv" ? "TV" : k == "movie" ? "Movies" : k == "music" ? "Music" : "added by you"; }
-
-        void ShowFolders()
-        {
-            list.Items.Clear();
-            foreach (var f in folders)
-                list.Items.Add(f.path + "     " + Kind(f.kind), saved == null || saved.folders.Any(x => string.Equals(x.path, f.path, StringComparison.OrdinalIgnoreCase)));
-        }
-
-        List<Folder> Chosen()
-        {
-            var c = new List<Folder>();
-            Invoke((Action)(() => { foreach (int i in list.CheckedIndices) c.Add(folders[i]); }));
-            if (c.Count == 0) throw new Exception("Tick at least one folder first.");
-            return c;
-        }
-
-        void AddFolder()
-        {
-            using (var d = new FolderBrowserDialog { Description = "A library folder Stampede may put files in" })
-                if (d.ShowDialog(this) == DialogResult.OK && !folders.Any(f => string.Equals(f.path, d.SelectedPath, StringComparison.OrdinalIgnoreCase)))
-                {
-                    string k = d.SelectedPath.ToLowerInvariant().Contains("movie") ? "movie" : d.SelectedPath.ToLowerInvariant().Contains("music") ? "music" : "tv";
-                    folders.Add(new Folder { path = d.SelectedPath, kind = k });
-                    list.Items.Add(d.SelectedPath + "     " + Kind(k), true);
-                }
-        }
-
-        void State(string note)
-        {
-            bool on = false;
-            try { using (var s = Setup.Find()) on = s != null && s.Status == ServiceControllerStatus.Running; } catch { }
-            try { saved = File.Exists(Setup.ConfigFile) ? Config.Load(Setup.ConfigFile) : null; } catch { }
-            status.Text = on ? "\u2713  Running" : "Not set up yet";
-            status.ForeColor = on ? Good : Ink;
-            detail.Text = note ?? (on ? "It starts with Windows. In Stampede on your other PC, just open Transfer."
-                : folders.Count == 0 ? "Couldn't ask Plex for its folders. Is Plex running here? " + plexProblem : "Untick any folder you don't want used, then press Set up.");
-            go.Text = on ? "Save changes" : "Set up";
-            remove.Visible = on || saved != null;
-            code.Text = on && saved != null ? "Stampede connects by itself. Only if it ever asks for a code: " + saved.code : "";
-        }
-
-        void Work(string busy, Func<Action<string>, string> job, Action<string> after)
-        {
-            go.Enabled = remove.Enabled = add.Enabled = false;
-            status.Text = busy; status.ForeColor = Ink; detail.Text = "";
-            UseWaitCursor = true;
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                string result = null; Exception bad = null;
-                try { result = job(m => BeginInvoke((Action)(() => detail.Text = m))); } catch (Exception e) { bad = e; }
-                BeginInvoke((Action)(() =>
-                {
-                    UseWaitCursor = false;
-                    go.Enabled = remove.Enabled = add.Enabled = true;
-                    if (bad == null) after(result);
-                    else { State(null); detail.Text = "Something went wrong: " + bad.Message; detail.ForeColor = Color.FromArgb(255, 182, 39); return; }
-                    detail.ForeColor = Muted;
-                }));
-            });
         }
     }
 

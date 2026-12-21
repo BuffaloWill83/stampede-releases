@@ -68,7 +68,7 @@ namespace StampedeCompanion
 
     public class Agent
     {
-        public const string Version = "3.0";
+        public const string Version = "3.1";
         const int Chunk = 1024 * 1024;
         static readonly HashSet<string> Allowed = new HashSet<string>((
             ".mkv .mp4 .m4v .avi .mov .wmv .ts .m2ts .mts .mpg .mpeg .webm .flv .vob .ogv .ogm .divx .3gp .asf .rmvb .rm .iso " +
