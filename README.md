@@ -12,13 +12,21 @@ Installed copies check this page for updates on their own and install them when 
 
 ## Stampede Companion (for the Plex computer)
 
-If Plex runs on a different computer, Stampede Companion lets **Transfer** put renamed files straight into the right show and season folder on it, and shares the Plex computer's library folders **only while you're sending files**.
+If Plex runs on a different Windows PC, Stampede Companion lets **Transfer** send renamed files straight into the right show and season folder there. No shared folders, no Windows sign-in and no code to type.
 
-**[Download Stampede Companion](https://github.com/BuffaloWill83/stampede-releases/raw/main/Stampede-Companion.zip)**, then on the Plex computer:
+**[Download Stampede Companion](https://github.com/BuffaloWill83/stampede-releases/raw/main/Stampede-Companion.exe)**, then on the Plex computer:
 
-1. Unzip it and double-click **Stampede Companion.cmd**. Click **Yes** when Windows asks.
-2. It lists your Plex library folders. Untick any you don't want Stampede to use.
-3. Keep **Only while Stampede is sending files** (recommended), press **Set up**, and note the pairing code.
-4. In Stampede on your other PC: **Transfer › Pair Companion…**, type the code, then **Find them automatically**.
+1. Open it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (it isn't code-signed). Click **Yes** when Windows asks for permission.
+2. It lists your Plex library folders. Untick any you don't want Stampede to use, then press **Set up**.
 
-While you're on Transfer (and while files are sending) the folders are shared on your home network. Leave Transfer, or send nothing for 30 minutes, and they're unshared and the Plex computer's firewall is set back exactly as it was. Nothing is reachable from the internet, Windows still asks for the Plex computer's password, and no files are moved or changed. **Remove Stampede Companion** takes it all away.
+That's it. On your other PC, open **Transfer** in Stampede and it connects by itself. This needs Stampede **3.6 or newer**, signed in to Plex with the account that owns the server.
+
+The Companion starts with Windows, and there's a desktop icon to open it again. If you had an older Companion, this replaces it.
+
+**How it stays safe**
+
+- It only answers devices on your home network, and only pairs with the owner of your Plex server.
+- It only accepts video, audio, subtitle and artwork files, and only into the folders you ticked.
+- It never overwrites a file. Undo only takes back files Stampede sent, and only if they haven't changed since.
+- When you move a file, Stampede removes its copy only after every byte is checked on the Plex computer.
+- **Remove Companion** takes it all away.
